@@ -1,0 +1,36 @@
+services:
+  redis:
+    image: redis:7
+    volumes:
+      - ./redis.conf:/usr/local/etc/redis/redis.conf
+    command: ["redis-server", "/usr/local/etc/redis/redis.conf"]
+    tty: true
+    stdin_open: true
+
+  watcher:
+    build: ./watcher
+    env_file: .env
+    volumes:
+      - ./shared:/tmp/email_images
+    tty: true
+    stdin_open: true
+
+  processor:
+    build: ./processor
+    env_file: .env
+    volumes:
+      - ./shared:/tmp/email_images
+    tty: true
+    stdin_open: true
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  responder:
+    build: ./responder
+    env_file: .env
+    volumes:
+      - ./shared:/tmp/email_images
+    tty: true
+    stdin_open: true
+
+

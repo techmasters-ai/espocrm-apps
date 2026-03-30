@@ -8,7 +8,7 @@
 #   ./manage.sh --restart        Restart without rebuild
 #   ./manage.sh --rebuild        Rebuild images and restart
 #   ./manage.sh --status         Show status and health checks
-#   ./manage.sh --logs [service] Stream logs
+#   ./manage.sh --logs [service] Stream logs (espocrm, db, watcher, processor, responder, redis)
 #   ./manage.sh --blow-away      Destroy everything (containers, volumes, data)
 #   ./manage.sh --db-shell       Open MariaDB shell
 #   ./manage.sh --db-backup      Backup database to file
@@ -23,6 +23,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="${SCRIPT_DIR}"
 COMPOSE_FILE="${ROOT_DIR}/docker-compose.yml"
+EMAIL_LLM_DIR="${ROOT_DIR}/email_llm_service"
+EMAIL_LLM_COMPOSE="${EMAIL_LLM_DIR}/docker-compose.yml"
 
 HEALTH_TIMEOUT=120
 HEALTH_INTERVAL=3
@@ -74,6 +76,10 @@ check_prerequisites() {
 # ---------------------------------------------------------------------------
 dc() {
   ${COMPOSE} -f "${COMPOSE_FILE}" "$@"
+}
+
+dc_email() {
+  ${COMPOSE} -f "${EMAIL_LLM_COMPOSE}" --project-directory "${EMAIL_LLM_DIR}" "$@"
 }
 
 wait_for_healthy() {
@@ -128,15 +134,24 @@ cmd_start() {
   wait_for_db "${HEALTH_TIMEOUT}"
   wait_for_healthy "http://localhost:${ESPOCRM_PORT}" "EspoCRM" "${HEALTH_TIMEOUT}"
 
+  header "Starting Email LLM Service"
+  dc_email build
+  dc_email up -d
+
   divider
   info "All services started."
-  info "  EspoCRM:  http://localhost:${ESPOCRM_PORT}"
-  info "  MariaDB:  localhost:${DB_PORT}"
+  info "  EspoCRM:          http://localhost:${ESPOCRM_PORT}"
+  info "  MariaDB:          localhost:${DB_PORT}"
+  info "  Email LLM Service: watcher, processor, responder, redis"
 }
 
 cmd_stop() {
   header "Stopping EspoCRM stack"
   dc down --remove-orphans
+
+  header "Stopping Email LLM Service"
+  dc_email down --remove-orphans
+
   info "All services stopped."
 }
 
@@ -147,6 +162,9 @@ cmd_restart() {
   divider
   wait_for_db "${HEALTH_TIMEOUT}"
   wait_for_healthy "http://localhost:${ESPOCRM_PORT}" "EspoCRM" "${HEALTH_TIMEOUT}"
+
+  header "Restarting Email LLM Service"
+  dc_email restart
 
   info "All services restarted."
 }
@@ -162,10 +180,15 @@ cmd_rebuild() {
   wait_for_db "${HEALTH_TIMEOUT}"
   wait_for_healthy "http://localhost:${ESPOCRM_PORT}" "EspoCRM" "${HEALTH_TIMEOUT}"
 
+  header "Rebuilding Email LLM Service"
+  dc_email build --no-cache
+  dc_email up -d --force-recreate
+
   divider
   info "All services rebuilt and started."
-  info "  EspoCRM:  http://localhost:${ESPOCRM_PORT}"
-  info "  MariaDB:  localhost:${DB_PORT}"
+  info "  EspoCRM:          http://localhost:${ESPOCRM_PORT}"
+  info "  MariaDB:          localhost:${DB_PORT}"
+  info "  Email LLM Service: watcher, processor, responder, redis"
 }
 
 cmd_status() {
@@ -188,18 +211,31 @@ cmd_status() {
     echo -e "${RED}UNREACHABLE${NC}"
   fi
 
+  header "Email LLM Service"
+  dc_email ps
+
   header "Volume Usage"
   docker volume ls --filter "name=espocrm-docker" --format "table {{.Name}}\t{{.Driver}}" 2>/dev/null || true
 }
 
+EMAIL_LLM_SERVICES="redis watcher processor responder"
+
 cmd_logs() {
   local service="${1:-}"
   if [[ -n "${service}" ]]; then
-    info "Streaming logs for '${service}' (Ctrl+C to stop)..."
-    dc logs -f "${service}"
+    # Check if it's an email_llm_service
+    if echo "${EMAIL_LLM_SERVICES}" | grep -qw "${service}"; then
+      info "Streaming logs for '${service}' (email_llm_service) (Ctrl+C to stop)..."
+      dc_email logs -f "${service}"
+    else
+      info "Streaming logs for '${service}' (Ctrl+C to stop)..."
+      dc logs -f "${service}"
+    fi
   else
     info "Streaming all service logs (Ctrl+C to stop)..."
-    dc logs -f
+    dc logs -f &
+    dc_email logs -f &
+    wait
   fi
 }
 
@@ -218,6 +254,7 @@ cmd_blow_away() {
 
   info "Stopping and removing all containers, networks, and volumes..."
   dc down -v --remove-orphans
+  dc_email down -v --remove-orphans
 
   divider
   info "Everything destroyed. Run './manage.sh --start' to rebuild from scratch."
@@ -311,7 +348,7 @@ ${CYAN}Service Lifecycle:${NC}
   --restart            Restart without rebuilding images
   --rebuild            Rebuild images from scratch and restart
   --status             Show service status and health checks
-  --logs [service]     Stream logs (optionally: espocrm, db)
+  --logs [service]     Stream logs (espocrm, db, watcher, processor, responder, redis)
   --blow-away          Destroy everything: containers, volumes, data (confirms first)
 
 ${CYAN}Database:${NC}
